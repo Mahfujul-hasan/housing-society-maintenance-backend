@@ -1,0 +1,23 @@
+{
+  "name": "housing-society-maintenance-backend",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Mock REST API (json-server + express) for the Housing Society Maintenance & Operations frontend. Mirrors the contract of the future NestJS API.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "dev": "node --watch-path=src --watch-path=server.js server.js",
+    "start": "node server.js",
+    "seed": "node seed/seed.js",
+    "reset": "node seed/seed.js && node server.js",
+    "smoke": "node scripts/smoke-test.js"
+  },
+  "engines": {
+    "node": ">=20.12"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "json-server": "0.17.4",
+    "multer": "^2.0.2"
+  }
+}
