@@ -105,7 +105,33 @@ function buildLeaves(ctx, weekStart) {
   return leaves
 }
 
-function buildRoster(ctx, { name, start, status, pool, reqs, leaves, history }) {
+/**
+ * Put `staffId` on duty on `date` by swapping out whoever the rotation picked for a position
+ * they can also fill. The rotation is fair rather than scripted, so on most days it leaves the
+ * demo accounts off today — and today is exactly what the staff dashboard's check-in card and
+ * the first row of "My duties" show. Swapping keeps coverage, headcount and the engine's own
+ * eligibility rules intact; the person swapped out simply works one shift less that week.
+ */
+function ensureDuty(assignments, pool, staffId, date, dow) {
+  if (assignments.some((row) => row.staffId === staffId && row.date === date)) return
+  const member = pool.find((entry) => entry.userId === staffId)
+  if (!member || !member.isActive || member.weeklyOffDay === dow) return
+  const counts = {}
+  for (const row of assignments) counts[row.staffId] = (counts[row.staffId] ?? 0) + 1
+  const swap = assignments
+    .filter(
+      (row) =>
+        row.date === date &&
+        (!row.skillId || member.skillIds?.includes(row.skillId)) &&
+        (!row.blockId || !member.zoneIds?.length || member.zoneIds.includes(row.blockId)) &&
+        (!member.shiftEligibilityIds?.length || member.shiftEligibilityIds.includes(row.shiftId)),
+    )
+    // Take the row from whoever is carrying the most shifts, so the swap also evens the week out.
+    .sort((a, b) => counts[b.staffId] - counts[a.staffId] || a.staffId.localeCompare(b.staffId))[0]
+  if (swap) swap.staffId = staffId
+}
+
+function buildRoster(ctx, { name, start, status, pool, reqs, leaves, history, ensure = [] }) {
   const end = addDays(start, 6)
   const shifts = ctx.db.shifts
   const approved = leaves.filter((row) => row.status === 'approved').map((row) => ({ staffId: row.staffId, startDate: row.startDate, endDate: row.endDate }))
@@ -114,6 +140,7 @@ function buildRoster(ctx, { name, start, status, pool, reqs, leaves, history }) 
     priorWorkload[row.staffId] = (priorWorkload[row.staffId] ?? 0) + 1
   }
   const { assignments } = generateRoster({ periodStart: start, periodEnd: end, requirements: reqs, staff: pool, shifts, leaves: approved, priorWorkload })
+  for (const { staffId, date } of ensure) ensureDuty(assignments, pool, staffId, date, dayOfWeek(date))
 
   const admin = ctx.ref.users.admin
   const generatedMs = status === 'draft' ? ctx.now - 3 * 3_600_000 : Date.parse(`${addDays(start, -3)}T06:00:00Z`)
@@ -202,14 +229,22 @@ export function buildWorkforce(ctx) {
 
   const leaves = buildLeaves(ctx, weekStart)
   const pool = staffPool(ctx)
+  // Both demo accounts open their own duty page, so both are on today's roster.
+  const onDutyToday = [ctx.ref.users.staff.id, ctx.ref.users.security.id].map((staffId) => ({ staffId, date: ctx.today }))
   const reqs = requirements(ctx)
   const history = []
 
   const previous = buildRoster(ctx, { name: `Week of ${addDays(weekStart, -7)}`, start: addDays(weekStart, -7), status: 'published', pool, reqs: reqs.map((row) => ({ ...row, id: ctx.id() })), leaves, history })
   history.push(...previous)
-  const current = buildRoster(ctx, { name: `Week of ${weekStart}`, start: weekStart, status: 'published', pool, reqs: reqs.map((row) => ({ ...row, id: ctx.id() })), leaves, history })
+  const current = buildRoster(ctx, { name: `Week of ${weekStart}`, start: weekStart, status: 'published', pool, reqs: reqs.map((row) => ({ ...row, id: ctx.id() })), leaves, history, ensure: onDutyToday })
   history.push(...current)
-  buildRoster(ctx, { name: `Week of ${addDays(weekStart, 7)}`, start: addDays(weekStart, 7), status: 'draft', pool, reqs: reqs.map((row) => ({ ...row, id: ctx.id() })), leaves, history })
+  // "My duties" looks 14 days ahead and only reads published versions, so the next week is
+  // published too: with just this week published, a staff member opening the page late in the
+  // week sees one or two rows and then a fortnight of "Off".
+  const next = buildRoster(ctx, { name: `Week of ${addDays(weekStart, 7)}`, start: addDays(weekStart, 7), status: 'published', pool, reqs: reqs.map((row) => ({ ...row, id: ctx.id() })), leaves, history })
+  history.push(...next)
+  // The week after that stays a draft, so the roster builder still has something to publish.
+  buildRoster(ctx, { name: `Week of ${addDays(weekStart, 14)}`, start: addDays(weekStart, 14), status: 'draft', pool, reqs: reqs.map((row) => ({ ...row, id: ctx.id() })), leaves, history })
 
   buildAttendance(ctx, [...previous, ...current], leaves)
 
